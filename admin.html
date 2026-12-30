@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>추첨 설정 관리자</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#16071e;color:#fff;font-family:system-ui,sans-serif;padding:24px;min-height:100vh}
+main{max-width:620px;margin:30px auto;background:#2b1235;border:1px solid #75408a;border-radius:18px;padding:24px}
+h1{margin-top:0;color:#ffe680}h2{font-size:1.1rem;margin:24px 0 10px}.muted{color:#d2bdd9;font-size:.92rem;line-height:1.6}
+.grid{display:grid;grid-template-columns:1fr 110px;gap:10px;align-items:center;margin:12px 0}.symbol{font-size:1.15rem}.grid input{width:100%;padding:10px;border-radius:8px;border:1px solid #9565a2;background:#170b1d;color:#fff;font:inherit;text-align:right}
+button{border:0;border-radius:9px;padding:12px 18px;background:#ff4058;color:white;font-weight:700;font-size:1rem;cursor:pointer;margin:12px 8px 0 0}.secondary{background:#684476}
+.status{padding:12px;border-radius:9px;background:#170b1d;margin-top:18px;line-height:1.6}.stat{color:#ffe680;font-weight:700}.bar{height:12px;background:#170b1d;border-radius:8px;overflow:hidden;margin-top:6px}.bar span{display:block;height:100%;background:linear-gradient(90deg,#ff4058,#ffe680)}
+a{color:#ffe680}
+</style></head>
+<body><main>
+<h1>추첨 설정 관리자</h1>
+<p class="muted">각 릴에서 심볼이 선택될 확률을 설정합니다. 세 릴은 각각 독립적으로 추첨되며, 설정은 총합 100%여야 저장됩니다. 적용 확률은 참가자에게 사전에 공개해 주세요.</p>
+<section id="loginPanel" class="status">
+  <h2 style="margin-top:0">관리자 로그인</h2>
+  <p class="muted">Firebase Authentication에서 만든 관리자 계정으로 로그인하세요.</p>
+  <label class="grid"><span>이메일</span><input id="email" type="email" autocomplete="username" placeholder="관리자 이메일"></label>
+  <label class="grid"><span>비밀번호</span><input id="password" type="password" autocomplete="current-password" placeholder="비밀번호"></label>
+  <button id="login">로그인</button>
+</section>
+<div id="adminPanel" hidden>
+<h2>심볼별 확률</h2>
+<div id="fields"></div>
+<div class="status" id="summary" aria-live="polite"></div>
+<button id="save">확률 저장</button><button class="secondary" id="reset">기본값으로 초기화</button>
+<div class="status" id="status" aria-live="polite">설정을 불러왔습니다.</div>
+<p class="muted">저장한 확률은 Firestore에 기록되며, 게임 화면에 실시간으로 반영됩니다.</p>
+<button id="logout" class="secondary">로그아웃</button>
+</div>
+<p><a href="index.html">게임 화면으로 돌아가기</a></p>
+</main><script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBS_KNxBgGYQOXWHkvGE2Sq-7d6ftpVFP8",
+  authDomain: "slot-project-59b78.firebaseapp.com",
+  projectId: "slot-project-59b78",
+  storageBucket: "slot-project-59b78.firebasestorage.app",
+  messagingSenderId: "677367833867",
+  appId: "1:677367833867:web:709777455f990e3d45ae0e"
+};
+const ADMIN_UID = "i097QYw8P7PpPOHuITkvN8n848i1";
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+const auth = getAuth(app);
+const configRef = doc(db, "slot-config", "settings");
+const symbols=['7️⃣','🍒','🍋','🍇','🔔','💎'];
+const defaults=[16.67,16.67,16.67,16.67,16.66,16.66];
+const fields=document.querySelector('#fields'),summary=document.querySelector('#summary'),status=document.querySelector('#status');
+const loginPanel=document.querySelector('#loginPanel'),adminPanel=document.querySelector('#adminPanel');
+
+function render(v){
+  fields.innerHTML=symbols.map((s,i)=>`<label class="grid"><span class="symbol">${s}　심볼 ${i+1}</span><input type="number" min="0" max="100" step="0.01" value="${Number(v[i]).toFixed(2)}" aria-label="${s} 확률"></label>`).join('');
+  fields.querySelectorAll('input').forEach(x=>x.addEventListener('input',update)); update();
+}
+function values(){return [...fields.querySelectorAll('input')].map(x=>Number(x.value))}
+function update(){
+  const v=values(),sum=v.reduce((a,b)=>a+b,0),valid=v.every(x=>Number.isFinite(x)&&x>=0&&x<=100);
+  const triple=v.reduce((a,x)=>a+Math.pow(x/100,3),0)*100;
+  summary.innerHTML=`확률 합계: <span class="stat">${sum.toFixed(2)}%</span><div class="bar"><span style="width:${Math.max(0,Math.min(100,sum))}%"></span></div><p>세 릴에서 같은 심볼 3개가 나올 이론상 확률: <span class="stat">${triple.toFixed(4)}%</span></p>`;
+  const disabled=!(valid&&Math.abs(sum-100)<0.001);
+  document.querySelector('#save').disabled=disabled;
+  document.querySelector('#save').style.opacity=disabled?'.45':'1';
+}
+async function loadCloud(){
+  const snap=await getDoc(configRef),data=snap.exists()?snap.data():null;
+  render(data&&Array.isArray(data.probabilities)&&data.probabilities.length===6?data.probabilities:[...defaults]);
+  status.textContent=snap.exists()?'Firestore에 저장된 확률을 불러왔습니다.':'저장된 설정이 없습니다. 기본 확률을 표시합니다.';
+}
+document.querySelector('#login').onclick=async()=>{
+  try{
+    const cred=await signInWithEmailAndPassword(auth,document.querySelector('#email').value.trim(),document.querySelector('#password').value);
+    if(cred.user.uid!==ADMIN_UID){await signOut(auth);status.textContent='이 계정은 관리자 권한이 없습니다.';}
+  }catch(e){status.textContent='로그인 실패: 이메일과 비밀번호를 확인하세요.';console.error(e);}
+};
+onAuthStateChanged(auth,async user=>{
+  const ok=!!user&&user.uid===ADMIN_UID;
+  loginPanel.hidden=ok; adminPanel.hidden=!ok;
+  if(ok){
+    try{await loadCloud();}catch(e){status.textContent='설정 불러오기 실패. 연결과 Firestore 규칙을 확인하세요.';console.error(e);}
+    if(window.slotUnsub)window.slotUnsub();
+    window.slotUnsub=onSnapshot(configRef,snap=>{
+      if(snap.exists()&&Array.isArray(snap.data().probabilities)){render(snap.data().probabilities);status.textContent='최신 설정을 불러왔습니다.';}
+    },e=>{status.textContent='실시간 동기화 오류';console.error(e);});
+  }else if(window.slotUnsub){window.slotUnsub();window.slotUnsub=null;}
+});
+document.querySelector('#save').onclick=async()=>{
+  const v=values(),sum=v.reduce((a,b)=>a+b,0);
+  if(v.some(x=>!Number.isFinite(x)||x<0||x>100)||Math.abs(sum-100)>=0.001){status.textContent='각 확률은 0~100%이며 합계가 정확히 100%여야 합니다.';return;}
+  try{await setDoc(configRef,{probabilities:v,updatedAt:new Date().toISOString()});status.textContent='저장 완료. 게임 화면에 실시간 반영됩니다.';}
+  catch(e){status.textContent='저장 실패. 로그인과 Firestore 규칙을 확인하세요.';console.error(e);}
+};
+document.querySelector('#reset').onclick=async()=>{
+  try{await setDoc(configRef,{probabilities:[...defaults],updatedAt:new Date().toISOString()});render(defaults);status.textContent='기본 확률을 저장했습니다.';}
+  catch(e){status.textContent='초기화 실패. 로그인과 Firestore 규칙을 확인하세요.';console.error(e);}
+};
+document.querySelector('#logout').onclick=()=>signOut(auth);
+render(defaults);
+</script></body></html>
